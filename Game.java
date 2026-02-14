@@ -16,13 +16,30 @@ class Game {
 	final int id;
 	final String key;
 
+	Timer closeTimeout = new Timer();
+
 	Timer syncTimeout = new Timer();
 	TimerTask syncTimeoutTask;
-
+	
 	Game(int gameId, String gameKey, Client client) {
 		id = gameId;
 		key = gameKey;
 		clients.add(client);
+	}
+
+	void clearCloseTimeouts() {
+		synchronized (clients) {
+			clients.forEach(c -> {
+				if (c.closeTimeoutTask != null) {
+					c.closeTimeoutTask.cancel();
+				}
+			});
+		}
+		
+		if (closeTimeout != null) {
+			closeTimeout.cancel();
+			closeTimeout.purge();
+		}
 	}
 
 	void clearSyncTimeout() {
@@ -36,6 +53,7 @@ class Game {
 	}
 
 	void clearTimeouts() {
+		clearCloseTimeouts();
 		clearSyncTimeout();
 	}
 

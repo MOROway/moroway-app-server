@@ -1,6 +1,5 @@
 package morowayAppTeamplay;
 
-import java.io.IOException;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Iterator;
@@ -17,16 +16,20 @@ import jakarta.websocket.OnMessage;
 import jakarta.websocket.OnOpen;
 import jakarta.websocket.Session;
 import jakarta.websocket.server.ServerEndpoint;
+import morowayAppTeamplay.scheme.RejoinGameJson;
 import morowayAppTeamplay.scheme.SetGameJson;
 
 @ServerEndpoint(value = "/moroway-app-java/")
 public class Client {
+
+	TimerTask closeTimeoutTask;
 
 	private Game game;
 
 	private final Gson gson = new Gson();
 
 	int id;
+
 	private boolean locomotive = false;
 
 	String name;
@@ -41,7 +44,7 @@ public class Client {
 		if (session != null && session.isOpen()) {
 			try {
 				session.close();
-			} catch (IOException e) {
+			} catch (Exception e) {
 				if (Globals.DEBUG) {
 					e.printStackTrace();
 				}
@@ -50,6 +53,9 @@ public class Client {
 	}
 
 	private void destroyGame(Game game) {
+		synchronized (Globals.CLIENTS) {
+			Globals.CLIENTS.remove(this);
+		}
 		if (game != null) {
 			game.clearTimeouts();
 			List<Session> sessions;
@@ -101,38 +107,73 @@ public class Client {
 
 	@OnClose
 	public void onClose() {
-		synchronized (Globals.CLIENTS) {
-			Globals.CLIENTS.remove(this);
-		}
 		final Game gameLocal = game;
-		if (gameLocal != null) {
-			if (locomotive || gameLocal.clients.size() <= 2
-					|| gameLocal.clientsActive.size() != gameLocal.clients.size()) {
+		if (gameLocal == null) {
+			destroyGame(gameLocal);
+			return;
+		}
+		if (game.clients.size() != game.clientsActive.size()) {
+			destroyGame(gameLocal);
+			return;
+		}
+		synchronized (gameLocal.clientsActive) {
+			if (gameLocal.clientsActive.size() <= 1) {
 				destroyGame(gameLocal);
-			} else {
+				return;
+			}
+		}
+		synchronized (gameLocal.clientsPausedBy) {
+			if (!gameLocal.clientsPausedBy.contains(this)) {
+				gameLocal.clientsPausedBy.add(this);
+			}
+		}
+		if (Globals.DEBUG) {
+			System.out.println("Game left by " + id);
+		}
+		sendToClients(gson.toJson(new MessageOut(null, "pause")));
+		if (gameLocal.closeTimeout == null) {
+			gameLocal.closeTimeout = new Timer();
+		}
+		if (closeTimeoutTask != null) {
+			closeTimeoutTask.cancel();
+		}
+		closeTimeoutTask = new TimerTask() {
+			@Override
+			public void run() {
+				if (Globals.DEBUG) {
+					System.out.println("Game permanently left by " + id);
+				}
+				if (locomotive || gameLocal.clientsActive.size() <= 2) {
+					destroyGame(gameLocal);
+					return;
+				}
+				synchronized (Globals.CLIENTS) {
+					Globals.CLIENTS.remove(Client.this);
+				}
 				synchronized (gameLocal.clients) {
-					gameLocal.clients.remove(this);
+					gameLocal.clients.remove(Client.this);
 				}
 				synchronized (gameLocal.clientsActive) {
-					gameLocal.clientsActive.remove(this);
+					gameLocal.clientsActive.remove(Client.this);
 				}
 				synchronized (gameLocal.clientsSyncing) {
-					gameLocal.clientsSyncing.remove(this);
+					gameLocal.clientsSyncing.remove(Client.this);
 				}
 				synchronized (gameLocal.clientsPaused) {
-					gameLocal.clientsPaused.remove(this);
+					gameLocal.clientsPaused.remove(Client.this);
 				}
 				synchronized (gameLocal.clientsPausedBy) {
-					if (gameLocal.clientsPausedBy.contains(this)) {
-						gameLocal.clientsPausedBy.remove(this);
+					if (gameLocal.clientsPausedBy.contains(Client.this)) {
+						gameLocal.clientsPausedBy.remove(Client.this);
 						if (gameLocal.clientsPausedBy.isEmpty()) {
 							sendToClients(gson.toJson(new MessageOut(null, "resume")));
 						}
 					}
 				}
-				sendToClients(gson.toJson(new MessageOut(this, "leave", null, Globals.ERROR_LEVEL_WARNING)));
+				sendToClients(gson.toJson(new MessageOut(Client.this, "leave", null, Globals.ERROR_LEVEL_WARNING)));
 			}
-		}
+		};
+		gameLocal.closeTimeout.schedule(closeTimeoutTask, 20000);
 	}
 
 	@OnError
@@ -168,10 +209,10 @@ public class Client {
 			Collections.sort(Globals.CLIENTS, new Comparator<Client>() {
 				@Override
 				public int compare(Client c1, Client c2) {
-					if(c1 == null) {
+					if (c1 == null) {
 						return -1;
 					}
-					if(c2 == null) {
+					if (c2 == null) {
 						return 1;
 					}
 					return c1.id < c2.id ? -1 : 1;
@@ -228,10 +269,10 @@ public class Client {
 				Collections.sort(Globals.GAMES, new Comparator<Game>() {
 					@Override
 					public int compare(Game g1, Game g2) {
-						if(g1 == null) {
+						if (g1 == null) {
 							return -1;
 						}
-						if(g2 == null) {
+						if (g2 == null) {
 							return 1;
 						}
 						return g1.id < g2.id ? -1 : 1;
@@ -451,6 +492,131 @@ public class Client {
 			sendToClients(gson.toJson(new MessageOut(this, "chat-msg",
 					(messageIn.data.length() > 500) ? messageIn.data.substring(0, 500) : messageIn.data)));
 			return true;
+		case "rejoin":
+			// Client requests to rejoin an existing game after connection loss
+			try {
+				RejoinGameJson rejoinData = gson.fromJson(messageIn.data, RejoinGameJson.class);
+				if (rejoinData.sessionName == null) {
+					if (Globals.DEBUG) {
+						System.out.println("Rejoin failed. Reason: " + 1);
+					}
+					sendToClient(gson.toJson(new MessageOut(this, messageIn.mode, null, Globals.ERROR_LEVEL_ERROR)));
+					closeSession();
+					return false;
+				}
+				if (rejoinData.gameKey == null) {
+					if (Globals.DEBUG) {
+						System.out.println("Rejoin failed. Reason: " + 2);
+					}
+					sendToClient(gson.toJson(new MessageOut(this, messageIn.mode, null, Globals.ERROR_LEVEL_ERROR)));
+					closeSession();
+					return false;
+				}
+				Client oldClient;
+				synchronized (Globals.CLIENTS) {
+					oldClient = Globals.CLIENTS.stream().filter(c -> c != null && c.name != null
+							&& c.id == rejoinData.sessionId && c.name.equals(rejoinData.sessionName)).findFirst()
+							.orElse(null);
+				}
+				if (oldClient == null) {
+					if (Globals.DEBUG) {
+						System.out.println("Rejoin failed. Reason: " + 3);
+					}
+					sendToClient(gson.toJson(new MessageOut(this, messageIn.mode, null, Globals.ERROR_LEVEL_ERROR)));
+					closeSession();
+					return false;
+				}
+				synchronized (Globals.GAMES) {
+					game = Globals.GAMES.stream()
+							.filter(g -> g != null && g.id == rejoinData.gameId && g.key.equals(rejoinData.gameKey))
+							.findFirst().orElse(null);
+				}
+				if (game == null) {
+					if (Globals.DEBUG) {
+						System.out.println("Rejoin failed. Reason: " + 4);
+					}
+					sendToClient(gson.toJson(new MessageOut(this, messageIn.mode, null, Globals.ERROR_LEVEL_ERROR)));
+					closeSession();
+					return false;
+				}
+				if (game.clients.size() != game.clientsActive.size()) {
+					if (Globals.DEBUG) {
+						System.out.println("Rejoin failed. Reason: " + 5);
+					}
+					sendToClient(gson.toJson(new MessageOut(this, messageIn.mode, null, Globals.ERROR_LEVEL_ERROR)));
+					closeSession();
+					return false;
+				}
+				if (!game.clients.contains(oldClient)) {
+					if (Globals.DEBUG) {
+						System.out.println("Rejoin failed. Reason: " + 6);
+					}
+					sendToClient(gson.toJson(new MessageOut(this, messageIn.mode, null, Globals.ERROR_LEVEL_ERROR)));
+					closeSession();
+					return false;
+				}
+				if (oldClient.closeTimeoutTask != null) {
+					oldClient.closeTimeoutTask.cancel();
+				}
+				oldClient.game = null;
+				locomotive = oldClient.locomotive;
+				id = oldClient.id;
+				name = oldClient.name;
+				this.game = game;
+				synchronized (Globals.CLIENTS) {
+					int index = Globals.CLIENTS.indexOf(oldClient);
+					if (index >= 0) {
+						Globals.CLIENTS.set(index, this);
+					}
+				}
+				synchronized (game.clients) {
+					int index = game.clients.indexOf(oldClient);
+					if (index >= 0) {
+						game.clients.set(index, this);
+					}
+				}
+				synchronized (game.clientsActive) {
+					int index = game.clientsActive.indexOf(oldClient);
+					if (index >= 0) {
+						game.clientsActive.set(index, this);
+					}
+				}
+				synchronized (game.clientsSyncing) {
+					int index = game.clientsSyncing.indexOf(oldClient);
+					if (index >= 0) {
+						game.clientsSyncing.set(index, this);
+					}
+				}
+				synchronized (game.clientsPaused) {
+					int index = game.clientsPaused.indexOf(oldClient);
+					if (index >= 0) {
+						game.clientsPaused.set(index, this);
+					}
+				}
+				synchronized (game.clientsPausedBy) {
+					if (game.clientsPausedBy.contains(oldClient)) {
+						game.clientsPausedBy.remove(oldClient);
+						if (game.clientsPausedBy.isEmpty()) {
+							sendToClients(gson.toJson(new MessageOut(null, "resume")));
+						}
+					}
+				}
+				sendToClient(gson.toJson(new MessageOut(this, messageIn.mode)));
+			} catch (JsonParseException e) {
+				if (Globals.DEBUG) {
+					e.printStackTrace();
+				}
+				if (Globals.DEBUG) {
+					System.out.println("Rejoin failed. Reason: " + 100);
+				}
+				sendToClient(gson.toJson(new MessageOut(this, messageIn.mode, null, Globals.ERROR_LEVEL_ERROR)));
+				closeSession();
+				return false;
+			}
+			if (Globals.DEBUG) {
+				System.out.println("Rejoin by " + id);
+			}
+			return true;
 		}
 		return false;
 	}
@@ -463,7 +629,7 @@ public class Client {
 		if (session != null && session.isOpen()) {
 			try {
 				session.getBasicRemote().sendText(message);
-			} catch (IOException e) {
+			} catch (Exception e) {
 				if (Globals.DEBUG) {
 					e.printStackTrace();
 				}
