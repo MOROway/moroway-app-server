@@ -10,8 +10,8 @@ class Globals {
 
 	static final int GAME_MAX_PLAYERS = 4;
 
-	static final double VERSION_CURRENT = 10.3;
-	static final double VERSION_MIN = 10.3;
+	static final double VERSION_CURRENT = 11.0;
+	static final double VERSION_MIN = 11.0;
 
 	static final int ERROR_LEVEL_OKAY = 0;
 	static final int ERROR_LEVEL_WARNING = 1;
