@@ -62,6 +62,8 @@ public class Client {
 			List<Session> sessions;
 			synchronized (game.clients) {
 				sessions = game.clients.stream().filter(c -> c != null).map(c -> c.session).toList();
+				// Their closing sessions then find no game to wait for
+				game.clients.stream().filter(c -> c != null).forEach(c -> c.game = null);
 				game.clients.clear();
 			}
 			synchronized (game.clientsActive) {
