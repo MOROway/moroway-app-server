@@ -16,6 +16,9 @@ class Game {
 	final int id;
 	final String key;
 
+	// Set when the game starts: before, players may lose their connection for longer
+	boolean running = false;
+
 	Timer closeTimeout = new Timer();
 
 	Timer syncTimeout = new Timer();

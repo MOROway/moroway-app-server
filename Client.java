@@ -17,6 +17,7 @@ import jakarta.websocket.OnOpen;
 import jakarta.websocket.Session;
 import jakarta.websocket.server.ServerEndpoint;
 import morowayAppTeamplay.scheme.RejoinGameJson;
+import morowayAppTeamplay.scheme.RejoinStateJson;
 import morowayAppTeamplay.scheme.SetGameJson;
 
 @ServerEndpoint(value = "/moroway-app-java/")
@@ -112,8 +113,28 @@ public class Client {
 			destroyGame(gameLocal);
 			return;
 		}
-		if (game.clients.size() != game.clientsActive.size()) {
-			destroyGame(gameLocal);
+		if (!gameLocal.running) {
+			// Before the start a player may leave the app for a while, e.g. to share the game link,
+			// and lose the connection: the game waits for the player to rejoin
+			if (Globals.DEBUG) {
+				System.out.println("Game left before start by " + id);
+			}
+			if (gameLocal.closeTimeout == null) {
+				gameLocal.closeTimeout = new Timer();
+			}
+			if (closeTimeoutTask != null) {
+				closeTimeoutTask.cancel();
+			}
+			closeTimeoutTask = new TimerTask() {
+				@Override
+				public void run() {
+					if (Globals.DEBUG) {
+						System.out.println("Game permanently left before start by " + id);
+					}
+					endGameBeforeStart(gameLocal);
+				}
+			};
+			gameLocal.closeTimeout.schedule(closeTimeoutTask, 180000);
 			return;
 		}
 		synchronized (gameLocal.clientsActive) {
@@ -337,18 +358,12 @@ public class Client {
 			if (game == null) {
 				return false;
 			}
-			final int currentGameSizeForActive;
-			synchronized (game.clients) {
-				currentGameSizeForActive = game.clients.size();
-			}
 			synchronized (game.clientsActive) {
 				if (game.clientsActive.contains(this)) {
 					return false;
 				}
 				game.clientsActive.add(this);
-				if (game.clientsActive.size() == currentGameSizeForActive) {
-					sendToClients(gson.toJson(new MessageOut(this, messageIn.mode, "run")));
-				} else {
+				if (!startIfReady(game)) {
 					sendToClients(gson.toJson(new MessageOut(this, messageIn.mode, "wait")));
 				}
 			}
@@ -492,6 +507,16 @@ public class Client {
 			sendToClients(gson.toJson(new MessageOut(this, "chat-msg",
 					(messageIn.data.length() > 500) ? messageIn.data.substring(0, 500) : messageIn.data)));
 			return true;
+		case "leave":
+			// Client leaves on purpose: before the start the game ends at once instead of waiting
+			// for a rejoin; a running game goes on as after a lost connection
+			if (game == null) {
+				return false;
+			}
+			if (!game.running) {
+				endGameBeforeStart(game);
+			}
+			return true;
 		case "rejoin":
 			// Client requests to rejoin an existing game after connection loss
 			try {
@@ -534,14 +559,6 @@ public class Client {
 				if (game == null) {
 					if (Globals.DEBUG) {
 						System.out.println("Rejoin failed. Reason: " + 4);
-					}
-					sendToClient(gson.toJson(new MessageOut(this, messageIn.mode, null, Globals.ERROR_LEVEL_ERROR)));
-					closeSession();
-					return false;
-				}
-				if (game.clients.size() != game.clientsActive.size()) {
-					if (Globals.DEBUG) {
-						System.out.println("Rejoin failed. Reason: " + 5);
 					}
 					sendToClient(gson.toJson(new MessageOut(this, messageIn.mode, null, Globals.ERROR_LEVEL_ERROR)));
 					closeSession();
@@ -601,7 +618,20 @@ public class Client {
 						}
 					}
 				}
-				sendToClient(gson.toJson(new MessageOut(this, messageIn.mode)));
+				// Before the start the player may have missed how the team changed meanwhile
+				final int teamSize;
+				synchronized (game.clients) {
+					teamSize = game.clients.size();
+				}
+				final int readySize;
+				final boolean ready;
+				synchronized (game.clientsActive) {
+					readySize = game.clientsActive.size();
+					ready = game.clientsActive.contains(this);
+				}
+				sendToClient(gson.toJson(new MessageOut(this, messageIn.mode,
+						gson.toJson(new RejoinStateJson(teamSize, readySize, ready, game.running)))));
+				startIfReady(game);
 			} catch (JsonParseException e) {
 				if (Globals.DEBUG) {
 					e.printStackTrace();
@@ -619,6 +649,31 @@ public class Client {
 			return true;
 		}
 		return false;
+	}
+
+	// Ends the game before its start: the others learn who left, so they do not try to rejoin
+	private void endGameBeforeStart(Game game) {
+		final String message = gson.toJson(new MessageOut(this, "leave", null, Globals.ERROR_LEVEL_ERROR));
+		synchronized (game.clients) {
+			game.clients.stream().filter(c -> c != this).forEach(c -> sendToClient(c, message));
+		}
+		destroyGame(game);
+	}
+
+	// Starts the game once all players are ready and connected, so a player who lost the
+	// connection before gets it started on rejoining; returns whether it started
+	private boolean startIfReady(Game game) {
+		synchronized (game.clientsActive) {
+			synchronized (game.clients) {
+				if (game.running || game.clientsActive.size() != game.clients.size()
+						|| !game.clients.stream().allMatch(c -> c.session != null && c.session.isOpen())) {
+					return false;
+				}
+			}
+			game.running = true;
+		}
+		sendToClients(gson.toJson(new MessageOut(this, "start", "run")));
+		return true;
 	}
 
 	private void sendToClient(Client client, String message) {
