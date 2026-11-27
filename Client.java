@@ -58,32 +58,35 @@ public class Client {
 			Globals.CLIENTS.remove(this);
 		}
 		if (game != null) {
-			game.clearTimeouts();
 			List<Client> clients;
-			synchronized (game.clients) {
-				clients = game.clients.stream().filter(c -> c != null).toList();
-				// Their closing sessions then find no game to wait for
-				clients.forEach(c -> c.game = null);
-				game.clients.clear();
-			}
-			// Also players who closed already: their timers, which would remove them, end here
-			synchronized (Globals.CLIENTS) {
-				Globals.CLIENTS.removeAll(clients);
-			}
-			synchronized (game.clientsActive) {
-				game.clientsActive.clear();
-			}
-			synchronized (game.clientsSyncing) {
-				game.clientsSyncing.clear();
-			}
-			synchronized (game.clientsPaused) {
-				game.clientsPaused.clear();
-			}
-			synchronized (game.clientsPausedBy) {
-				game.clientsPausedBy.clear();
-			}
-			synchronized (Globals.GAMES) {
-				Globals.GAMES.remove(game);
+			// Players closing meanwhile wait for the game to end (see onClose)
+			synchronized (game) {
+				game.clearTimeouts();
+				synchronized (game.clients) {
+					clients = game.clients.stream().filter(c -> c != null).toList();
+					// Their closing sessions then find no game to wait for
+					clients.forEach(c -> c.game = null);
+					game.clients.clear();
+				}
+				// Also players who closed already: their timers, which would remove them, end here
+				synchronized (Globals.CLIENTS) {
+					Globals.CLIENTS.removeAll(clients);
+				}
+				synchronized (game.clientsActive) {
+					game.clientsActive.clear();
+				}
+				synchronized (game.clientsSyncing) {
+					game.clientsSyncing.clear();
+				}
+				synchronized (game.clientsPaused) {
+					game.clientsPaused.clear();
+				}
+				synchronized (game.clientsPausedBy) {
+					game.clientsPausedBy.clear();
+				}
+				synchronized (Globals.GAMES) {
+					Globals.GAMES.remove(game);
+				}
 			}
 			game = null;
 			clients.forEach(c -> {
@@ -119,12 +122,51 @@ public class Client {
 			destroyGame(gameLocal);
 			return;
 		}
-		if (!gameLocal.running) {
-			// Before the start a player may leave the app for a while, e.g. to share the game link,
-			// and lose the connection: the game waits for the player to rejoin
-			if (Globals.DEBUG) {
-				System.out.println("Game left before start by " + id);
+		// The game ending meanwhile (destroyGame) and the wait for this player exclude each other
+		synchronized (gameLocal) {
+			if (game == null) {
+				destroyGame(null);
+				return;
 			}
+			if (!gameLocal.running) {
+				// Before the start a player may leave the app for a while, e.g. to share the game link,
+				// and lose the connection: the game waits for the player to rejoin
+				if (Globals.DEBUG) {
+					System.out.println("Game left before start by " + id);
+				}
+				if (gameLocal.closeTimeout == null) {
+					gameLocal.closeTimeout = new Timer();
+				}
+				if (closeTimeoutTask != null) {
+					closeTimeoutTask.cancel();
+				}
+				closeTimeoutTask = new TimerTask() {
+					@Override
+					public void run() {
+						if (Globals.DEBUG) {
+							System.out.println("Game permanently left before start by " + id);
+						}
+						endGame(gameLocal);
+					}
+				};
+				gameLocal.closeTimeout.schedule(closeTimeoutTask, 180000);
+				return;
+			}
+			synchronized (gameLocal.clientsActive) {
+				if (gameLocal.clientsActive.size() <= 1) {
+					destroyGame(gameLocal);
+					return;
+				}
+			}
+			synchronized (gameLocal.clientsPausedBy) {
+				if (!gameLocal.clientsPausedBy.contains(this)) {
+					gameLocal.clientsPausedBy.add(this);
+				}
+			}
+			if (Globals.DEBUG) {
+				System.out.println("Game left by " + id);
+			}
+			sendToClients(gson.toJson(new MessageOut(null, "pause")));
 			if (gameLocal.closeTimeout == null) {
 				gameLocal.closeTimeout = new Timer();
 			}
@@ -135,45 +177,13 @@ public class Client {
 				@Override
 				public void run() {
 					if (Globals.DEBUG) {
-						System.out.println("Game permanently left before start by " + id);
+						System.out.println("Game permanently left by " + id);
 					}
-					endGame(gameLocal);
+					leaveRunningGame(gameLocal);
 				}
 			};
-			gameLocal.closeTimeout.schedule(closeTimeoutTask, 180000);
-			return;
+			gameLocal.closeTimeout.schedule(closeTimeoutTask, 20000);
 		}
-		synchronized (gameLocal.clientsActive) {
-			if (gameLocal.clientsActive.size() <= 1) {
-				destroyGame(gameLocal);
-				return;
-			}
-		}
-		synchronized (gameLocal.clientsPausedBy) {
-			if (!gameLocal.clientsPausedBy.contains(this)) {
-				gameLocal.clientsPausedBy.add(this);
-			}
-		}
-		if (Globals.DEBUG) {
-			System.out.println("Game left by " + id);
-		}
-		sendToClients(gson.toJson(new MessageOut(null, "pause")));
-		if (gameLocal.closeTimeout == null) {
-			gameLocal.closeTimeout = new Timer();
-		}
-		if (closeTimeoutTask != null) {
-			closeTimeoutTask.cancel();
-		}
-		closeTimeoutTask = new TimerTask() {
-			@Override
-			public void run() {
-				if (Globals.DEBUG) {
-					System.out.println("Game permanently left by " + id);
-				}
-				leaveRunningGame(gameLocal);
-			}
-		};
-		gameLocal.closeTimeout.schedule(closeTimeoutTask, 20000);
 	}
 
 	@OnError
