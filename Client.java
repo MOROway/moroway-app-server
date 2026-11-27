@@ -556,11 +556,9 @@ public class Client {
 				id = oldClient.id;
 				name = oldClient.name;
 				this.game = game;
+				// This client is in the list since it connected
 				synchronized (Globals.CLIENTS) {
-					int index = Globals.CLIENTS.indexOf(oldClient);
-					if (index >= 0) {
-						Globals.CLIENTS.set(index, this);
-					}
+					Globals.CLIENTS.remove(oldClient);
 				}
 				synchronized (game.clients) {
 					int index = game.clients.indexOf(oldClient);
