@@ -133,7 +133,7 @@ public class Client {
 					if (Globals.DEBUG) {
 						System.out.println("Game permanently left before start by " + id);
 					}
-					endGameBeforeStart(gameLocal);
+					endGame(gameLocal);
 				}
 			};
 			gameLocal.closeTimeout.schedule(closeTimeoutTask, 180000);
@@ -166,34 +166,7 @@ public class Client {
 				if (Globals.DEBUG) {
 					System.out.println("Game permanently left by " + id);
 				}
-				if (locomotive || gameLocal.clientsActive.size() <= 2) {
-					destroyGame(gameLocal);
-					return;
-				}
-				synchronized (Globals.CLIENTS) {
-					Globals.CLIENTS.remove(Client.this);
-				}
-				synchronized (gameLocal.clients) {
-					gameLocal.clients.remove(Client.this);
-				}
-				synchronized (gameLocal.clientsActive) {
-					gameLocal.clientsActive.remove(Client.this);
-				}
-				synchronized (gameLocal.clientsSyncing) {
-					gameLocal.clientsSyncing.remove(Client.this);
-				}
-				synchronized (gameLocal.clientsPaused) {
-					gameLocal.clientsPaused.remove(Client.this);
-				}
-				synchronized (gameLocal.clientsPausedBy) {
-					if (gameLocal.clientsPausedBy.contains(Client.this)) {
-						gameLocal.clientsPausedBy.remove(Client.this);
-						if (gameLocal.clientsPausedBy.isEmpty()) {
-							sendToClients(gson.toJson(new MessageOut(null, "resume")));
-						}
-					}
-				}
-				sendToClients(gson.toJson(new MessageOut(Client.this, "leave", null, Globals.ERROR_LEVEL_WARNING)));
+				leaveRunningGame(gameLocal);
 			}
 		};
 		gameLocal.closeTimeout.schedule(closeTimeoutTask, 20000);
@@ -510,13 +483,14 @@ public class Client {
 					(messageIn.data.length() > 500) ? messageIn.data.substring(0, 500) : messageIn.data)));
 			return true;
 		case "leave":
-			// Client leaves on purpose: before the start the game ends at once instead of waiting
-			// for a rejoin; a running game goes on as after a lost connection
+			// Client leaves on purpose: at once instead of after the wait for a rejoin
 			if (game == null) {
 				return false;
 			}
-			if (!game.running) {
-				endGameBeforeStart(game);
+			if (game.running) {
+				leaveRunningGame(game);
+			} else {
+				endGame(game);
 			}
 			return true;
 		case "rejoin":
@@ -653,13 +627,48 @@ public class Client {
 		return false;
 	}
 
-	// Ends the game before its start: the others learn who left, so they do not try to rejoin
-	private void endGameBeforeStart(Game game) {
+	// Ends the game as the player leaves: the others learn who left, so they do not rejoin
+	private void endGame(Game game) {
 		final String message = gson.toJson(new MessageOut(this, "leave", null, Globals.ERROR_LEVEL_ERROR));
 		synchronized (game.clients) {
 			game.clients.stream().filter(c -> c != this).forEach(c -> sendToClient(c, message));
 		}
 		destroyGame(game);
+	}
+
+	// Removes the player from the running game for good: the others go on without the player,
+	// unless the player provided the trains (locomotive) or only one teammate would be left
+	private void leaveRunningGame(Game game) {
+		if (locomotive || game.clientsActive.size() <= 2) {
+			endGame(game);
+			return;
+		}
+		synchronized (Globals.CLIENTS) {
+			Globals.CLIENTS.remove(this);
+		}
+		synchronized (game.clients) {
+			game.clients.remove(this);
+		}
+		synchronized (game.clientsActive) {
+			game.clientsActive.remove(this);
+		}
+		synchronized (game.clientsSyncing) {
+			game.clientsSyncing.remove(this);
+		}
+		synchronized (game.clientsPaused) {
+			game.clientsPaused.remove(this);
+		}
+		synchronized (game.clientsPausedBy) {
+			if (game.clientsPausedBy.contains(this)) {
+				game.clientsPausedBy.remove(this);
+				if (game.clientsPausedBy.isEmpty()) {
+					sendToClients(gson.toJson(new MessageOut(null, "resume")));
+				}
+			}
+		}
+		sendToClients(gson.toJson(new MessageOut(this, "leave", null, Globals.ERROR_LEVEL_WARNING)));
+		// The session closing afterwards finds no game to wait for
+		this.game = null;
 	}
 
 	// Starts the game once all players are ready and connected, so a player who lost the
