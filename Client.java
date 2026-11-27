@@ -59,12 +59,16 @@ public class Client {
 		}
 		if (game != null) {
 			game.clearTimeouts();
-			List<Session> sessions;
+			List<Client> clients;
 			synchronized (game.clients) {
-				sessions = game.clients.stream().filter(c -> c != null).map(c -> c.session).toList();
+				clients = game.clients.stream().filter(c -> c != null).toList();
 				// Their closing sessions then find no game to wait for
-				game.clients.stream().filter(c -> c != null).forEach(c -> c.game = null);
+				clients.forEach(c -> c.game = null);
 				game.clients.clear();
+			}
+			// Also players who closed already: their timers, which would remove them, end here
+			synchronized (Globals.CLIENTS) {
+				Globals.CLIENTS.removeAll(clients);
 			}
 			synchronized (game.clientsActive) {
 				game.clientsActive.clear();
@@ -82,8 +86,8 @@ public class Client {
 				Globals.GAMES.remove(game);
 			}
 			game = null;
-			sessions.stream().forEach(s -> {
-				closeSession(s);
+			clients.forEach(c -> {
+				closeSession(c.session);
 			});
 		}
 	}
