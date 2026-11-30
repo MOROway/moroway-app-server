@@ -182,7 +182,7 @@ public class Client {
 					leaveRunningGame(gameLocal);
 				}
 			};
-			gameLocal.closeTimeout.schedule(closeTimeoutTask, 20000);
+			gameLocal.closeTimeout.schedule(closeTimeoutTask, 60000);
 		}
 	}
 
